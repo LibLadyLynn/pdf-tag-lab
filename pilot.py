@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import sys
+import threading
 import webbrowser
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -13,7 +14,7 @@ from pathlib import Path
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, BooleanObject, ContentStream, NameObject, NumberObject, TextStringObject
 from taglab import obj, name, ollama
-from remediation import searchable_bytes
+from remediation import searchable_bytes, ocr_selection
 from research import report_html, MAX_PAGES
 
 ROLES = ('H1', 'H2', 'H3', 'P')
@@ -182,6 +183,38 @@ def export(data,layout,items,title):
 def serve():
     token=secrets.token_urlsafe(24)
     state={}
+    ocr={}
+    ocr_lock=threading.Lock()
+    class OCRCancelled(Exception):
+        pass
+
+    def run_ocr(data, selection, job_id, stopped):
+        def progress(done, total, page, added):
+            if stopped.is_set():
+                raise OCRCancelled()
+            with ocr_lock:
+                if ocr.get('id') == job_id:
+                    ocr.update(done=done,total=total,page=page,added=added)
+        try:
+            reader = PdfReader(io.BytesIO(data), strict=True)
+            if reader.is_encrypted:
+                raise ValueError('Encrypted PDFs are not supported.')
+            pages = ocr_selection(len(reader.pages), selection)
+            del reader
+            result, report = searchable_bytes(data, pages=pages, progress=progress)
+            with ocr_lock:
+                if stopped.is_set():
+                    raise OCRCancelled()
+                ocr.update(status='ready',result=result,report=report)
+        except OCRCancelled:
+            with ocr_lock:
+                ocr.update(status='cancelled')
+        except ValueError as error:
+            with ocr_lock:
+                ocr.update(status='error',message=str(error)[:320])
+        except Exception:
+            with ocr_lock:
+                ocr.update(status='error',message='Local OCR could not finish. No PDF copy was created. Check that Tesseract and Poppler work, or try a smaller range.')
     def load(data,layout):
         state.clear()
         reader,_,rows=scan(data,layout)
@@ -212,7 +245,7 @@ def serve():
             action=self.path.split('/')[-1]
             try:
                 count=int(self.headers.get('Content-Length',0))
-                limit=MAX_LONG_BYTES if action in ('single','two','research-audit') else MAX_BYTES
+                limit=MAX_LONG_BYTES if action in ('single','two','research-audit','ocr-start') else MAX_BYTES
                 if not 0 <= count <= limit: raise ValueError(f'This operation accepts up to {limit//(1024*1024)} MB.')
                 data=self.rfile.read(count)
                 if action=='sample':
@@ -221,6 +254,34 @@ def serve():
                     self.json(load(data,action))
                 elif action=='research-audit':
                     self.send(report_html(io.BytesIO(data)),'text/html; charset=utf-8',filename='Research-PDF-Audit.html')
+                elif action=='ocr-start':
+                    selection = self.headers.get('X-PDF-Tag-Lab-Pages','')
+                    if len(selection)>2048 or not re.fullmatch(r"[0-9,\s-]*",selection,flags=re.ASCII):
+                        raise ValueError('Use page numbers and ranges, e.g. 1-30, 110, 400-425.')
+                    with ocr_lock:
+                        if ocr.get('status')=='running':
+                            raise ValueError('An OCR run is already active. Wait or cancel it.')
+                        job_id=secrets.token_urlsafe(12)
+                        stopped=threading.Event()
+                        ocr.clear()
+                        ocr.update(id=job_id,stopped=stopped,status='running',done=0,total=None,page=None,added=0)
+                    threading.Thread(target=run_ocr,args=(data,selection,job_id,stopped),daemon=True).start()
+                    self.json({'id':job_id},202)
+                elif action in ('ocr-status','ocr-download','ocr-cancel'):
+                    request=json.loads(data)
+                    with ocr_lock:
+                        if not ocr or request.get('id') != ocr.get('id'):
+                            raise ValueError('Open a PDF and only use the current OCR run.')
+                        if action=='ocr-cancel' and ocr.get('status')=='running':
+                            ocr['stopped'].set()
+                        record={k:v for k,v in ocr.items() if k not in ('stopped','result')}
+                        result=ocr.get('result')
+                    if action=='ocr-download':
+                        if record['status']!='ready' or result is None:
+                            raise ValueError('No searchable copy is available.')
+                        self.send(result,'application/pdf',filename='Searchable-OCR-copy.pdf')
+                    else:
+                        self.json(record)
                 elif action in ('ocr-sample','ocr-copy'):
                     if action == 'ocr-sample':
                         data = (HERE/'fixtures'/'Mixed-Page-OCR-Test.pdf').read_bytes()

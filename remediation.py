@@ -199,7 +199,50 @@ def _mask_live_words(ppm, native, page_width, page_height):
     return bytes(buf)
 
 
-def searchable_bytes(source_raw, language="eng", pages=None):
+MAX_OCR_DOCUMENT_PAGES = 1000
+MAX_OCR_RUN_PAGES = 500
+
+
+def _isolate_merge_resources(page):
+    """pypdf merges into nested resource containers in place; none may be shared."""
+    original = page.get("/Resources")
+    current = DictionaryObject(dict(original.get_object())) if original is not None else DictionaryObject()
+    for name in ("/ExtGState","/ColorSpace","/Pattern","/Shading","/XObject",
+                 "/Font","/Properties","/ProcSet"):
+        resource = current.get(name)
+        target = resource.get_object() if resource is not None else None
+        if isinstance(target, DictionaryObject):
+            current[NameObject(name)] = DictionaryObject(dict(target))
+        elif isinstance(target, ArrayObject):
+            current[NameObject(name)] = ArrayObject(list(target))
+    page[NameObject("/Resources")] = current
+
+
+def ocr_selection(count, ranges):
+    """Parse a bounded 1-based selection like 1-30, 110, 400-425."""
+    if not 1 <= count <= MAX_OCR_DOCUMENT_PAGES:
+        raise ValueError(f"OCR accepts documents of 1 to {MAX_OCR_DOCUMENT_PAGES} pages.")
+    if not ranges or not ranges.strip():
+        if count > MAX_OCR_RUN_PAGES:
+            raise ValueError(f"Select up to {MAX_OCR_RUN_PAGES} pages per run, e.g. 1-{MAX_OCR_RUN_PAGES}.")
+        return list(range(1, count + 1))
+    if len(ranges) > 2048:
+        raise ValueError("Page selection is too long.")
+    selected = set()
+    for pair in ranges.split(","):
+        match = re.fullmatch(r"\s*([0-9]{1,4})(?:\s*-\s*([0-9]{1,4}))?\s*", pair)
+        if not match:
+            raise ValueError("Use page numbers and ranges, e.g. 1-30, 110, 400-425.")
+        first, last = int(match[1]), int(match[2] or match[1])
+        if not 1 <= first <= last <= count:
+            raise ValueError(f"Page selection must be within 1–{count}, in ascending ranges.")
+        selected.update(range(first, last + 1))
+        if len(selected) > MAX_OCR_RUN_PAGES:
+            raise ValueError(f"Select up to {MAX_OCR_RUN_PAGES} pages per run.")
+    return sorted(selected)
+
+
+def searchable_bytes(source_raw, language="eng", pages=None, *, progress=None):
     """Add invisible OCR text to simple image and mixed pages in an untagged copy."""
     from pypdf.generic import ContentStream
     if not re.fullmatch(r"[a-z0-9_]+(?:\+[a-z0-9_]+)*", language):
@@ -213,13 +256,15 @@ def searchable_bytes(source_raw, language="eng", pages=None):
     if any(k in catalog for k in ("/StructTreeRoot", "/AcroForm", "/Perms")):
         raise ValueError("Tagged, signed, or form PDFs require a separate workflow.")
     count = len(reader.pages)
-    selected = sorted(set(pages)) if pages else list(range(1, count+1))
-    if not selected or any(not 1 <= n <= count for n in selected) or len(selected) > 500:
-        raise ValueError("Select up to 500 valid page numbers per run.")
+    selected = sorted(set(pages)) if pages is not None else ocr_selection(count, "")
+    if (not 1 <= count <= MAX_OCR_DOCUMENT_PAGES or not selected or
+        any(type(n) is not int or not 1 <= n <= count for n in selected) or len(selected) > MAX_OCR_RUN_PAGES):
+        raise ValueError(f"Select up to {MAX_OCR_RUN_PAGES} valid page numbers per run.")
     writer = PdfWriter(clone_from=reader)
     added, mixed, skipped = [], [], {}
-    # Render the exact immutable input used for the output; stdin avoids temp copies.
-    for n in selected:
+    for idx, n in enumerate(selected):
+        if progress is not None:
+            progress(idx, len(selected), n, len(added))
         page = reader.pages[n-1]
         native_text = (page.extract_text() or "").strip()
         rect = list(map(float, page.mediabox))
@@ -245,11 +290,16 @@ def searchable_bytes(source_raw, language="eng", pages=None):
         if not native_text and any(op in (b"Tj", b"TJ", b"'", b'"') for _, op in ops):
             skipped[n] = "text exists but could not be read safely"
             continue
-        img = _run(["pdftoppm","-f",str(n),"-l",str(n),"-r","240","-singlefile","-"],
-                   source_raw, 60)
+        # Copy only this page to a disposable in-memory PDF for Poppler. Avoid
+        # repeatedly piping the entire long document and never rasterize it all.
+        single = PdfWriter()
+        single.add_page(page)
+        raster_input = io.BytesIO()
+        single.write(raster_input)
+        page_pdf = raster_input.getvalue()
+        img = _run(["pdftoppm","-r","240","-singlefile","-"], page_pdf, 60)
         if native_text:
-            xml = _run(["pdftotext", "-f", str(n), "-l", str(n), "-bbox", "-", "-"],
-                       source_raw, 60)
+            xml = _run(["pdftotext", "-bbox", "-", "-"], page_pdf, 60)
             words = ET.fromstring(xml).findall(".//{*}word")
             # Cross-check independent extraction before masking. Missing glyphs
             # could otherwise be OCR'd again and silently duplicate existing text.
@@ -285,11 +335,15 @@ def searchable_bytes(source_raw, language="eng", pages=None):
         tw, th = rect[2:4]
         if not ow or not oh or abs(ow/tw-1)>0.02 or abs(oh/th-1)>0.02:
             raise ValueError("OCR page does not match original dimensions. No output saved.")
-        writer.pages[n-1].merge_transformed_page(overlay,(tw/ow,0,0,th/oh,0,0),over=True)
+        target = writer.pages[n-1]
+        _isolate_merge_resources(target)
+        target.merge_transformed_page(overlay,(tw/ow,0,0,th/oh,0,0),over=True)
         added.append(n)
         if native_text:
             mixed.append(n)
-    report = {"total_pages":count,"ocr_pages":added,"mixed_pages":mixed,"skipped":skipped,"saved":False,
+    if progress is not None:
+        progress(len(selected), len(selected), None, len(added))
+    report = {"total_pages":count,"selected_pages":selected,"ocr_pages":added,"mixed_pages":mixed,"skipped":skipped,"saved":False,
               "mode":"searchable OCR copy only; does not create accessibility tags"}
     if not added:
         return None, report

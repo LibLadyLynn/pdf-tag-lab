@@ -20,9 +20,13 @@ fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend
 <p>Get a page-by-page checklist for scans, figures, charts, tables, links and possible columns. This is read-only and does not use Ollama.</p>
 <button type="button" id="research">Download research audit</button>
 </fieldset>
-<fieldset><legend>Find text in scans (8 pages, 5 MB)</legend>
+<fieldset><legend>Find text in scans</legend>
 <p>This separate tool adds searchable text to supported image-only or mixed pages. It does not create accessibility tags or overwrite your PDF. Requires local Poppler and Tesseract.</p>
+<p><label for="ocr-pages">Pages to OCR (optional)</label><br><input id="ocr-pages" maxlength="2048" placeholder="1-30, 110, 400-425" aria-describedby="ocr-limit"></p>
+<p id="ocr-limit">Leave blank to check the whole document if it has 500 pages or fewer. For larger files, select up to 500 pages at a time. Maximum file size: 80 MB. All pages stay in the output.</p>
 <div class="row"><button type="button" id="ocr-sample">Try the mixed OCR sample</button><button type="button" id="ocr-copy">Make selected PDF searchable</button></div>
+<p><progress id="ocr-meter" aria-label="OCR pages checked" hidden></progress><button type="button" id="ocr-cancel" hidden>Cancel OCR</button></p>
+<button type="button" id="ocr-report" hidden>Download OCR page report</button>
 </fieldset>
 <p id="status" class="status" role="status" aria-live="polite">Open the sample or select a supported PDF.</p>
 <section id="work" hidden>
@@ -107,8 +111,8 @@ function render(focusId,action){
   const moved=$('move-'+focusId+'-'+action);
   if(moved && !moved.disabled)moved.focus();else $('role-'+focusId)?.focus();
 }
-async function post(action,body){
-  const response=await fetch(location.pathname+'/'+action,{method:'POST',body});
+async function post(action,body,headers={}){
+  const response=await fetch(location.pathname+'/'+action,{method:'POST',body,headers});
   if(!response.ok) throw Error((await response.json()).error);
   return response;
 }
@@ -147,10 +151,59 @@ async function makeSearchable(action,file){
   say('Searchable copy downloaded. OCR added on pages '+pages+(mixed?' (mixed pages: '+mixed+')':'')+'. No accessibility tags were added.');
 }
 $('ocr-sample').onclick=()=>run(()=>makeSearchable('ocr-sample',''));
+let ocrId=null,lastOCRReport=null;
+$('ocr-cancel').onclick=async()=>{
+  if(!ocrId)return;
+  $('ocr-cancel').disabled=true;
+  try{
+    await post('ocr-cancel',JSON.stringify({id:ocrId}));
+    say('Cancelling after the current page. No partial PDF will be downloaded.');
+  }catch(e){say(e.message)}
+};
+$('ocr-report').onclick=()=>{
+  if(lastOCRReport)download(new Blob([JSON.stringify(lastOCRReport,null,2)],{type:'application/json'}),'PDF-Tag-Lab-OCR-Report.json');
+};
 $('ocr-copy').onclick=()=>{
   const file=$('pdf').files[0];if(!file){say('Choose a PDF first.');return}
-  if(file.size>5*1024*1024){say('Choose a PDF under 5 MB.');return}
-  run(()=>makeSearchable('ocr-copy',file));
+  if(file.size>80*1024*1024){say('Choose a PDF at or below 80 MB.');return}
+  const range=$('ocr-pages').value.trim();
+  run(async()=>{
+    lastOCRReport=null;$('ocr-report').hidden=true;
+    say('Starting local OCR. Keep this window open.');
+    const start=await post('ocr-start',file,{'X-PDF-Tag-Lab-Pages':range});
+    ocrId=(await start.json()).id;
+    const request=JSON.stringify({id:ocrId});
+    const meter=$('ocr-meter'),cancel=$('ocr-cancel');
+    meter.removeAttribute('value');meter.hidden=false;cancel.hidden=false;cancel.disabled=false;
+    try{
+      let previous='', lastSpoken=0;
+      for(;;){
+        const status=await(await post('ocr-status',request)).json();
+        if(status.status==='error')throw Error(status.message);
+        if(status.status==='cancelled'){say('OCR cancelled. No copy was created.');break}
+        if(status.status==='ready'){
+          const report=status.report;
+          lastOCRReport=report;$('ocr-report').hidden=false;
+          const added=report.ocr_pages.length, skipped=Object.keys(report.skipped).length;
+          if(added){
+            const copy=await post('ocr-download',request);
+            download(await copy.blob(),'Searchable-OCR-copy.pdf');
+            report.saved=true;
+            say('Searchable PDF downloaded. OCR added on '+added+' page(s); '+skipped+' selected page(s) were unchanged. No accessibility tags were added.');
+          }else say('No new searchable text was found. No PDF copy was created; see the page report.');
+          break;
+        }
+        if(status.total){
+          meter.max=status.total;meter.value=status.done;
+          const message=status.page===null?'Checking the output PDF…':status.done+' of '+status.total+' selected pages checked. Now on page '+status.page+'.';
+          if(message!==previous&&!cancel.disabled&&(Date.now()-lastSpoken>5000||status.page===null)){
+            say(message);previous=message;lastSpoken=Date.now();
+          }
+        }
+        await new Promise(resolve=>setTimeout(resolve,750));
+      }
+    }finally{ocrId=null;meter.hidden=true;cancel.hidden=true}
+  });
 };
 $('size').onclick=()=>{
   const on=document.body.classList.toggle('big');$('size').setAttribute('aria-pressed',String(on));
