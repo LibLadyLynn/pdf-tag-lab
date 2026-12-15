@@ -13,10 +13,14 @@ fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend
 <fieldset id="load"><legend>1. Open</legend>
 <p><button type="button" id="sample">Try the sample</button> No model needed.</p>
 <p><label for="pdf">Or choose a PDF</label><br><input type="file" id="pdf" accept=".pdf,application/pdf"></p>
-<p id="limit" class="muted">Up to 8 pages and 5 MB. Tag export is for simple English text-only files, not scans, already tagged files, tables, figures, or forms.</p>
+<p id="limit" class="muted">Up to 1,000 pages and 80 MB for audit and text review. Tag export is for simple English text-only files, not scans, already tagged files, tables, figures, or forms.</p>
 <div class="row"><label for="layout">Page layout</label><select id="layout"><option value="single">One column</option><option value="two">Two columns</option></select><button type="button" id="inspect">Review selected PDF</button></div>
 </fieldset>
-<fieldset><legend>Find text in scans</legend>
+<fieldset><legend>Audit a research PDF</legend>
+<p>Get a page-by-page checklist for scans, figures, charts, tables, links and possible columns. This is read-only and does not use Ollama.</p>
+<button type="button" id="research">Download research audit</button>
+</fieldset>
+<fieldset><legend>Find text in scans (8 pages, 5 MB)</legend>
 <p>This separate tool adds searchable text to supported image-only or mixed pages. It does not create accessibility tags or overwrite your PDF. Requires local Poppler and Tesseract.</p>
 <div class="row"><button type="button" id="ocr-sample">Try the mixed OCR sample</button><button type="button" id="ocr-copy">Make selected PDF searchable</button></div>
 </fieldset>
@@ -29,10 +33,14 @@ fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend
 <div class="row"><label for="model">Installed model</label><input id="model" value="llama3.2:3b" size="19"><button id="ai" type="button">Suggest tags</button></div>
 </details>
 <p><button type="button" id="size" aria-pressed="false">Larger reading text</button></p>
+<div class="row"><button type="button" id="prev">Previous page</button><label for="page">Page</label><input id="page" type="number" min="1" step="1" value="1"><button type="button" id="jump">Go to page</button><button type="button" id="next">Next page</button></div>
+<p id="progress"></p>
 <ol id="blocks" aria-label="Proposed reading order"></ol>
 <h2>3. Save a tagged copy</h2>
 <p><label for="title">Document title</label><br><input id="title" maxlength="150"></p>
-<p><label><input id="confirmed" type="checkbox"> I reviewed the reading order and tags.</label></p>
+<p><label><input id="confirmed" type="checkbox"> I reviewed the order and tags on this page.</label></p>
+<button id="checkpoint" type="button">Save review progress</button>
+<p><label for="restore">Restore a review after reopening the same PDF and layout</label><br><input id="restore" type="file" accept=".json,application/json"></p>
 <button id="export" type="button" disabled>Download tagged PDF</button>
 <p class="muted">The original does not change. Check the copy in Acrobat and with a screen reader. This pilot does not certify accessibility.</p>
 </section>
@@ -40,7 +48,7 @@ fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-let rows=[],busy=false,revision=null;
+let rows=[],busy=false,revision=null,fingerprint=null,layout=null,currentPage=1,totalPages=0,approved=new Set();
 const roles={H1:'Heading 1',H2:'Heading 2',H3:'Heading 3',P:'Paragraph',Review:'Needs review'};
 function say(message){$('status').textContent=message}
 function setBusy(on){
@@ -49,12 +57,31 @@ function setBusy(on){
   update();
 }
 function update(){
-  $('export').disabled=busy || !$('confirmed').checked || !rows.length || rows.some(r=>r.role==='Review');
+  $('prev').disabled=busy || currentPage<=1;
+  $('next').disabled=busy || currentPage>=totalPages;
+  $('progress').textContent='Page '+currentPage+' of '+totalPages+' · '+approved.size+' reviewed';
+  $('export').disabled=busy || !rows.length || approved.size!==totalPages;
+  $('confirmed').disabled=busy || rows.some(r=>r.page===currentPage && r.role==='Review');
 }
-function resetReview(){$('confirmed').checked=false;update()}
+function resetReview(){approved.delete(currentPage);$('confirmed').checked=false;update()}
+function go(page){
+  currentPage=Math.min(totalPages,Math.max(1,Number.isInteger(page)?page:currentPage));
+  $('page').value=currentPage;
+  $('confirmed').checked=approved.has(currentPage);
+  render(); update();
+}
+$('prev').onclick=()=>go(currentPage-1);
+$('next').onclick=()=>go(currentPage+1);
+$('jump').onclick=()=>go(Number($('page').value));
+$('page').onkeydown=e=>{if(e.key==='Enter')go(Number($('page').value))};
+function download(blob,name){
+  const url=URL.createObjectURL(blob), a=document.createElement('a');
+  a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
 function render(focusId,action){
   $('blocks').replaceChildren();
   rows.forEach((r,i)=>{
+    if(r.page!==currentPage)return;
     const li=document.createElement('li'), p=document.createElement('p'), tools=document.createElement('div');
     p.textContent='Page '+r.page+' · '+r.text;li.append(p);
     if(r.ai){const hint=document.createElement('p');hint.className='muted';hint.textContent='Model suggests: '+roles[r.ai]+(r.ai!==r.role?' (different from selected tag)':'');li.append(hint)}
@@ -90,17 +117,25 @@ async function run(task){
   try{await task()}catch(e){say(e.message)}finally{setBusy(false)}
 }
 async function openFile(action,body){
-  $('work').hidden=true;rows=[];resetReview();say('Reading the PDF on this computer…');
+  $('work').hidden=true;rows=[];approved.clear();$('restore').value='';say('Reading the PDF on this computer…');
   const result=await (await post(action,body)).json();
-  rows=result.rows;revision=result.revision;$('title').value=result.title;$('work').hidden=false;render();
+  rows=result.rows;revision=result.revision;fingerprint=result.fingerprint;layout=action==='sample'?'two':action;totalPages=rows.at(-1).page;$('page').max=totalPages;$('title').value=result.title;$('work').hidden=false;go(1);
   say('Ready to review '+rows.length+' text blocks.');
 }
 $('sample').onclick=()=>run(()=>openFile('sample',''));
 $('inspect').onclick=()=>{
   const file=$('pdf').files[0];if(!file){say('Choose a PDF first.');return}
-  if(file.size>5*1024*1024){say('Choose a PDF under 5 MB.');return}
+  if(file.size>80*1024*1024){say('Choose a PDF at or below 80 MB.');return}
   run(()=>openFile($('layout').value,file));
 };
+$('research').onclick=()=>run(async()=>{
+  const file=$('pdf').files[0]; if(!file)throw Error('Choose a PDF first.');
+  if(file.size>80*1024*1024)throw Error('Choose a PDF at or below 80 MB.');
+  say('Auditing pages on this computer…');
+  const response=await post('research-audit',file);
+  download(await response.blob(),'Research-PDF-Audit.html');
+  say('Audit downloaded. Open the HTML checklist. The PDF was not changed.');
+});
 async function makeSearchable(action,file){
   say('Recognizing text on this computer…');
   const response=await post(action,file);
@@ -120,12 +155,38 @@ $('ocr-copy').onclick=()=>{
 $('size').onclick=()=>{
   const on=document.body.classList.toggle('big');$('size').setAttribute('aria-pressed',String(on));
 };
-$('confirmed').onchange=update;
+$('confirmed').onchange=()=>{
+  if($('confirmed').checked)approved.add(currentPage);else approved.delete(currentPage);
+  update();
+};
+$('checkpoint').onclick=()=>{
+  const plan={version:1,fingerprint,layout,title:$('title').value,page:currentPage,approved:[...approved],items:rows.map(({id,role})=>({id,role}))};
+  download(new Blob([JSON.stringify(plan)],{type:'application/json'}),'PDF-Tag-Lab-Review.json');
+  say('Review progress saved to a local file.');
+};
+$('restore').onchange=()=>run(async()=>{
+  const file=$('restore').files[0]; if(!file)return;
+  if(file.size>16*1024*1024)throw Error('Review file is too large.');
+  const p=JSON.parse(await file.text());
+  if(p.version!==1 || p.fingerprint!==fingerprint || p.layout!==layout || !Array.isArray(p.items) || p.items.length!==rows.length ||
+     !Array.isArray(p.approved) || !p.approved.every(n=>Number.isInteger(n)&&n>=1&&n<=totalPages))throw Error('Use a review saved for this exact PDF and layout.');
+  const byId=new Map(rows.map(r=>[r.id,r])), used=new Set();
+  let prev=0;
+  const restored=p.items.map(({id,role})=>{
+    const row=byId.get(id);
+    if(!row||used.has(id)||row.page<prev||!Object.hasOwn(roles,role))throw Error('The saved review has invalid blocks or order.');
+    used.add(id);prev=row.page;return {...row,role};
+  });
+  rows=restored;approved=new Set(p.approved);
+  for(const r of rows)if(r.role==='Review')approved.delete(r.page);
+  if(typeof p.title==='string')$('title').value=p.title.slice(0,150);
+  go(p.page);say('Review progress restored.');
+});
 $('ai').onclick=()=>run(async()=>{
   say('Asking the local model. The first run may take a minute.');
-  const result=await(await post('ai',JSON.stringify({model:$('model').value.trim(),revision}))).json();
+  const result=await(await post('ai',JSON.stringify({model:$('model').value.trim(),revision,page:currentPage}))).json();
   const byId=new Map(result.roles.map(r=>[r.id,r.role]));
-  for(const r of rows) r.ai=byId.get(r.id);
+  for(const r of rows) if(r.page===currentPage)r.ai=byId.get(r.id);
   resetReview();render();say('Model suggestions are displayed separately. Your selected tags did not change.');
 });
 $('export').onclick=()=>run(async()=>{

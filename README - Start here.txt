@@ -1,45 +1,25 @@
-PDF TAG LAB PILOT
-=================
-This test build keeps the original PDF unchanged. The normal tagging
-feature still accepts simple text-only PDFs. The separate OCR feature
-makes supported scans searchable; it does not create accessibility tags.
+PDF TAG LAB: LONG-DOCUMENT PILOT
+================================
+1. Extract the whole Windows ZIP. Double-click Open PDF Tag Lab.cmd.
+2. Choose a PDF with the file picker. For long research papers, choose
+   Download research audit first. Open the downloaded HTML file on your
+   computer. It lists clues page by page, such as missing selectable text,
+   possible columns, images or vector marks, and links.
+3. For a compatible text-only PDF, choose its layout and click Review
+   selected PDF. Review each page's tags and order. Optional Ollama
+   suggestions only operate on the current page. Save review progress
+   before closing. To resume, reopen the exact PDF with the same layout
+   and restore that review file.
+4. Once all pages are reviewed, export a separate tagged copy and
+   check it in Acrobat and with a screen reader.
 
-GET STARTED ON WINDOWS
-1. Extract the whole ZIP to a new folder.
-2. Double-click Open PDF Tag Lab.cmd. Keep the window open while using
-   the app. The bundled 64-bit Intel/AMD Windows Python handles the app.
-3. Click Try the sample to review headings, paragraphs and reading order.
-   Confirm your choices before downloading a separate tagged copy.
-4. Close the launch window to end the session.
+The audit and simple tagging accept up to 1,000 pages and 80 MB. A
+425-page synthetic audit with scanned and mixed pages and a separate
+425-page simple tagged export passed on the cloud computer. Those were
+not tests of this Windows launcher, Acrobat, NVDA, or real research PDFs.
 
-TEST THE MIXED-PAGE OCR FIX
-1. This optional feature requires local Tesseract (English data) and Poppler
-   tools (pdftoppm and pdftotext) installed and discoverable on PATH. A
-   freshly opened launcher picks up PATH changes. Use an approved machine.
-   No Ollama model is needed for OCR.
-2. Click Try the mixed OCR sample, or select fixtures/Mixed-Page-OCR-Test.pdf
-   and choose Make selected PDF searchable. The input stays on this computer.
-3. Open Searchable-OCR-copy.pdf and try these searches:
-   - page 1: Return the audio player by Friday at 6 p.m.
-   - page 2: Renew online twice before the due date.
-   - The selectable heading Winter borrowing guide should occur once.
-4. The ZIP also contains a pre-generated Searchable OCR Sample.pdf, so you
-   can inspect the result immediately without installing the OCR tools.
-   Keep the original to compare page appearance and verify searches.
-5. Treat OCR as a starting point. Review text accuracy and confirm tags and
-   screen-reader order separately. Existing tagged, signed and form PDFs
-   are rejected by the OCR feature rather than being rewritten.
-
-OPTIONAL MODEL SUGGESTIONS
-Use an installed local Ollama with a downloaded model, e.g. llama3.2:3b.
-The model only suggests tags in the text-only workflow. It does not set
-reading order or change your selected tags. Review before exporting.
-
-PILOT LIMITS
-Up to eight pages and 5 MB. OCR is designed for straightforward image
-pages and pages mixing ordinary selectable text with scanned text. It
-skips unsupported content rather than assuming every page can be fixed.
-No figures, tables or scanned text are tagged by this build. It is not a
-PDF/UA certification tool. Use synthetic or approved test material only.
-The mixed OCR download endpoints were tested on the cloud computer.
-Windows launch, browser clicks, Acrobat and NVDA still need hands-on tests.
+Complex figures, tables, math, mixed layouts, existing tags, bookmarks,
+and links are not automatically repaired in this build. The separate
+Make selected PDF searchable feature still accepts up to 8 pages and
+5 MB, requires Poppler and Tesseract, and does not add tags. Use only
+synthetic or approved test PDFs. An unflagged page is not a pass.

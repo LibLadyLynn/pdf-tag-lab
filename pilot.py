@@ -1,4 +1,5 @@
 """Local review-and-export pilot for simple text-only PDFs."""
+import hashlib
 import io
 import json
 import re
@@ -13,10 +14,12 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, BooleanObject, ContentStream, NameObject, NumberObject, TextStringObject
 from taglab import obj, name, ollama
 from remediation import searchable_bytes
+from research import report_html, MAX_PAGES
 
 ROLES = ('H1', 'H2', 'H3', 'P')
 MAX_BYTES = 5 * 1024 * 1024
-MAX_ROWS = 160
+MAX_ROWS_PER_PAGE = 160
+MAX_LONG_BYTES = 80 * 1024 * 1024
 HERE = Path(__file__).resolve().parent
 OUTSIDE = {b'cm', b'q', b'Q'}
 INSIDE = {b'Tf',b'TL',b'Tm',b'Td',b'TD',b'T*',b'Tc',b'Tw',b'Tz',b'Ts',b'Tj',b'TJ'}
@@ -30,8 +33,8 @@ def scan(data, layout):
     root = reader.trailer['/Root']
     if any(k in root for k in ('/StructTreeRoot','/MarkInfo','/AcroForm','/Perms','/OpenAction','/AA','/Names','/Collection','/OCProperties','/Outlines')):
         raise ValueError('This pilot does not retag existing tags, forms, signed or interactive PDFs, bookmarks, or layers.')
-    if not 1 <= len(reader.pages) <= 8:
-        raise ValueError('The pilot supports one to eight pages.')
+    if not 1 <= len(reader.pages) <= MAX_PAGES:
+        raise ValueError(f'Text-tag review accepts 1 to {MAX_PAGES} compatible pages.')
     rows, streams = [], []
     for p, page in enumerate(reader.pages):
         if page.rotation or any(k in page for k in ('/Annots','/AA','/StructParents','/Group')) or bool(page.get('/Trans', {})):
@@ -78,7 +81,7 @@ def scan(data, layout):
                     text = raw
             else:
                 raise ValueError(f'Page {p+1}: unsupported page content. Tables, scans and figures need another workflow.')
-        if active is not None or not blocks or len(rows)>MAX_ROWS:
+        if active is not None or not blocks or len(blocks)>MAX_ROWS_PER_PAGE:
             raise ValueError(f'Page {p+1}: no usable text or too many text blocks.')
         # Compare the content mapped above with independent extraction.
         extracted = page.extract_text()
@@ -135,11 +138,14 @@ def export(data,layout,items,title):
     dref=add(doc)
     tree[name('K')]=dref
     pairs=ArrayObject()
+    by_page={}
+    for row,role in selected:
+        by_page.setdefault(row['page'],[]).append((row,role))
     for pi,page in enumerate(writer.pages):
         content=page.get_contents()
         by_start={}; by_end=set()
         slots=ArrayObject()
-        for n,(r,role) in enumerate((a,b) for a,b in selected if a['page']==pi+1):
+        for n,(r,role) in enumerate(by_page.get(pi+1,())):
             node=obj(Type=name('StructElem'),S=name(role),P=dref,Pg=page.indirect_reference,K=NumberObject(n))
             ref=add(node)
             doc['/K'].append(ref);slots.append(ref)
@@ -180,7 +186,7 @@ def serve():
         state.clear()
         reader,_,rows=scan(data,layout)
         state.update(data=data,layout=layout,rows=rows,revision=secrets.token_urlsafe(12))
-        return {'rows':rows,'revision':state['revision'],'title':str((reader.metadata or {}).get('/Title') or '')}
+        return {'rows':rows,'revision':state['revision'],'fingerprint':hashlib.sha256(data).hexdigest(),'title':str((reader.metadata or {}).get('/Title') or '')}
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
         def send(self,data,mime,status=200,filename=None):
@@ -206,12 +212,15 @@ def serve():
             action=self.path.split('/')[-1]
             try:
                 count=int(self.headers.get('Content-Length',0))
-                if not 0<= count <=MAX_BYTES: raise ValueError('The file is over the 5 MB pilot limit.')
+                limit=MAX_LONG_BYTES if action in ('single','two','research-audit') else MAX_BYTES
+                if not 0 <= count <= limit: raise ValueError(f'This operation accepts up to {limit//(1024*1024)} MB.')
                 data=self.rfile.read(count)
                 if action=='sample':
                     self.json(load((HERE/'sample.pdf').read_bytes(),'two'))
                 elif action in ('single','two'):
                     self.json(load(data,action))
+                elif action=='research-audit':
+                    self.send(report_html(io.BytesIO(data)),'text/html; charset=utf-8',filename='Research-PDF-Audit.html')
                 elif action in ('ocr-sample','ocr-copy'):
                     if action == 'ocr-sample':
                         data = (HERE/'fixtures'/'Mixed-Page-OCR-Test.pdf').read_bytes()
@@ -237,11 +246,14 @@ def serve():
                     model=request['model']
                     if request.get('revision')!=state.get('revision'): raise ValueError('This review has changed. Open the PDF again.')
                     if not isinstance(model,str) or not state: raise ValueError('Open a sample or PDF first.')
-                    lines=[{"text":r['text'],"font_points":r['size'],"page":r['page']} for r in state['rows']]
+                    page=request.get("page")
+                    candidates=[r for r in state["rows"] if r["page"]==page] if type(page) is int else state["rows"]
+                    if not candidates or len(candidates)>MAX_ROWS_PER_PAGE: raise ValueError("Choose one page for model suggestions.")
+                    lines=[{"text":r["text"],"font_points":r["size"],"page":r["page"]} for r in candidates]
                     roles=[]
                     for start in range(0,len(lines),12):
                         roles.extend(ollama(model,lines[start:start+12],strict_batch=True))
-                    self.json({'roles':[{ 'id': r['id'], 'role': a['suggested_tag']} for r,a in zip(state['rows'],roles)]})
+                    self.json({'roles':[{ 'id': r['id'], 'role': a['suggested_tag']} for r,a in zip(candidates,roles)]})
                 elif action=='export':
                     body=json.loads(data)
                     if not state: raise ValueError('Open a sample or PDF first.')
