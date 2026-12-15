@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PDF Tag Lab · Reading order review</title>
+<style>
+:root {font: 17px/1.55 system-ui,sans-serif;color:#14201d;background:#f3f6f5}
+body {max-width: 57rem;margin: 2rem auto;padding:0 1rem}
+h1,h2 {line-height:1.2} label {display:block;font-weight:bold}
+p {max-width:66ch} li {padding:.7rem;margin:.5rem 0;background:white;border-left:4px solid #24725f}
+button {font:inherit;padding:.35rem .75rem;margin:.3rem .3rem 0 0;background:#fff;color:#153e33;border:1px solid #46635b;border-radius:.3rem}
+button:disabled {opacity:.55} :focus-visible {outline:3px solid #a24500;outline-offset:2px}
+small {display:block} .fine {margin-top:1.8rem}
+#reader-text {font-family:Georgia,serif; font-size:1.3rem; line-height:1.75; max-width:64ch}
+#reader-text p {margin:.8em 0} #reader-text [data-speaking="true"] {background:#fff0ab;color:#262000}
+#reader-text.warm {background:#f9edda;color:#332719;padding:1rem}
+@media (prefers-color-scheme:dark) {
+  :root {color:#e6eeea;background:#161f1d}
+  li, button {background:#22312d;color:#e6eeea}
+}
+</style>
+<main>
+<h1>Reading order review</h1>
+<p>Move text lines into the order a screen reader should announce them. The sample deliberately starts with a scrambled order.</p>
+<label for="input">Open a local reading-order JSON file</label>
+<input id="input" type="file" accept=".json,application/json" aria-describedby="privacy">
+<p id="privacy">Nothing is uploaded. This page edits a review plan, not a PDF. Check figures, tables, and links separately.</p>
+<button id="sample" type="button">Reset to sample</button>
+<button id="save" type="button">Save reviewed JSON</button>
+<details open id="reader">
+<summary>Reading view</summary>
+<h2>Read in the reviewed order</h2>
+<label for="size">Text size</label>
+<input id="size" type="range" min="16" max="36" value="21" step="1">
+<label><input id="warm" type="checkbox"> Warm page background</label>
+<button id="speak" type="button">Read aloud with a local voice</button>
+<button id="stop" type="button">Stop reading</button>
+<div id="reader-text"></div>
+</details>
+<h2 id="order-title">Proposed order</h2>
+<p id="status" role="status"></p>
+<ol id="lines" aria-labelledby="order-title"></ol>
+<p class="fine">To make a plan from a local PDF, use the <code>order</code> command in the PDF Tag Lab source package.</p>
+</main>
+<script>
+'use strict';
+const sample = {page:1,layout:'two',origin:'top left',lines:[
+  {text:'Pond entrance',bbox_points:[54,170,120,183]},
+  {text:'Pond Trail Field Notes',bbox_points:[54,65,270,90]},
+  {text:'What to look for',bbox_points:[54,120,150,140]},
+  {text:'North trail marker',bbox_points:[330,122,440,140]}
+]};
+const status = document.getElementById('status');
+const list = document.getElementById('lines');
+const buttons = new Map();
+const reader=document.getElementById('reader-text');
+const engine=window.speechSynthesis;
+let plan, serial = 0, speechToken=0, currentUtterance;
+function stopReading() {
+  speechToken++;
+  if(engine && currentUtterance) engine.cancel();
+  currentUtterance=null;
+  for(const line of reader.children) line.removeAttribute('data-speaking');
+}
+function startReading() {
+  stopReading();
+  const voices=engine?.getVoices().filter(v=>v.localService) ?? [];
+  const lang=plan.language?.startsWith('de')?'de':plan.language?.startsWith('ja')?'ja':'en';
+  const voice=voices.find(v=>v.lang.toLowerCase().startsWith(lang));
+  const lines=plan.lines.filter(r=>r.text?.trim());
+  if (!voice) {status.textContent='No matching offline voice is available. You can still use your screen reader.';return;}
+  if (!lines.length) {status.textContent='Open a plan that includes text to use read-aloud.';return;}
+  const token=speechToken;
+  const say=i=>{
+    if (token!==speechToken) return;
+    if (i===lines.length) {stopReading();status.textContent='Finished reading.';return;}
+    for(const line of reader.children) line.removeAttribute('data-speaking');
+    const el=document.getElementById('read-'+lines[i].id);
+    if (el) el.setAttribute('data-speaking','true');
+    const spoken=new SpeechSynthesisUtterance(lines[i].text);
+    spoken.voice=voice;
+    spoken.lang=voice.lang;
+    spoken.onend=()=>say(i+1);
+    spoken.onerror=()=>{if(token===speechToken){stopReading();status.textContent='The local voice could not continue.';}};
+    currentUtterance=spoken;
+    engine.speak(spoken);
+  };
+  status.textContent='Reading with an offline voice.';
+  say(0);
+}
+function accept(data) {
+  if (!data || !Number.isSafeInteger(data.page) || data.page < 1 ||
+      !['one','single','two'].includes(data.layout) || !Array.isArray(data.lines) ||
+      !data.lines.length || data.lines.length > 500) throw Error('Not a supported reading-order plan.');
+  const lines = data.lines.map(o => {
+    if (!Array.isArray(o?.bbox_points) || o.bbox_points.length !== 4 ||
+        !o.bbox_points.every(x=>Number.isFinite(x) && Math.abs(x) <= 100000) ||
+        (o.text != null && (typeof o.text !== 'string' || o.text.length > 10000)))
+      throw Error('A line has invalid coordinates or text.');
+    const [x0,y0,x1,y1]=o.bbox_points;
+    if(x0 > x1 || y0 > y1) throw Error('A line has an invalid rectangle.');
+    return {id:++serial, text:o.text ?? null,bbox_points:[x0,y0,x1,y1]};
+  });
+  plan = {page:data.page,layout:data.layout,origin:'top left',language:typeof data.language==='string'?data.language.slice(0,12):null,lines};
+  render();
+  status.textContent = 'Page ' + plan.page + '. ' + lines.length + ' lines ready to review.';
+}
+function move(current,direction) {
+  const row=plan.lines[current], next=current+direction;
+  if (next<0 || next>=plan.lines.length) return;
+  [plan.lines[current],plan.lines[next]]=[plan.lines[next],plan.lines[current]];
+  render();
+  const pair=buttons.get(row.id), preferred=pair[direction===-1 ? 0:1];
+  (preferred.disabled ? pair[direction===-1 ? 1:0] : preferred).focus();
+  status.textContent = 'Moved line ' + (current+1) + ' to position ' + (next+1) + '.';
+}
+function render() {
+  stopReading();
+  reader.replaceChildren();
+  for(const row of plan.lines) if(row.text?.trim()){
+    const para=document.createElement('p');
+    para.id='read-'+row.id;
+    para.textContent=row.text;
+    reader.append(para);
+  }
+  if (!reader.children.length) reader.textContent='This plan has coordinates only. Export it with text to see a reading view.';
+  list.replaceChildren();
+  buttons.clear();
+  plan.lines.forEach((row,index)=>{
+    const item=document.createElement('li'), label=document.createElement('span');
+    label.textContent=row.text ?? 'Text not included';
+    item.append(label);
+    const coords=document.createElement('small');
+    coords.textContent='Bounds in points: '+row.bbox_points.join(', ');
+    item.append(coords);
+    const pair=[-1,1].map(direction=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=direction===-1 ? 'Move up' : 'Move down';
+      button.setAttribute('aria-label',button.textContent+' line '+(index+1));
+      button.disabled=index+direction<0 || index+direction>=plan.lines.length;
+      button.addEventListener('click',()=>move(index,direction));
+      item.append(button);
+      return button;
+    });
+    buttons.set(row.id,pair);
+    list.append(item);
+  });
+}
+document.getElementById('input').addEventListener('change',async event=>{
+  const input=event.currentTarget, file=input.files[0];
+  if (!file) return;
+  try {
+    if (file.size>2000000) throw Error('Choose a JSON file smaller than 2 MB.');
+    accept(JSON.parse(await file.text()));
+  } catch (e) {status.textContent='Could not open that plan: '+e.message;}
+  finally {input.value='';}
+});
+document.getElementById('size').addEventListener('input',event=>{
+  reader.style.fontSize=Number(event.currentTarget.value)+'px';
+});
+document.getElementById('warm').addEventListener('change',event=>{
+  reader.classList.toggle('warm',event.currentTarget.checked);
+});
+document.getElementById('speak').addEventListener('click',startReading);
+document.getElementById('stop').addEventListener('click',()=>{
+  stopReading();status.textContent='Stopped reading.';
+});
+document.getElementById('sample').addEventListener('click',()=>accept(sample));
+document.getElementById('save').addEventListener('click',()=>{
+  const {page,layout,origin,language,lines}=plan;
+  const output={page,layout,origin,...(language?{language}:{}),mode:'reviewed text-line order; not written into the PDF',
+    lines:lines.map(({text,bbox_points},i)=>({order:i+1,bbox_points,...(text===null?{}:{text})}))};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(output,null,2)+'\n'],{type:'application/json'}));
+  const link=document.createElement('a');
+  link.href=url;link.download='reading-order-page-'+page+'.json';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  status.textContent='Saved the reviewed JSON. No PDF was changed.';
+});
+accept(sample);
+</script>

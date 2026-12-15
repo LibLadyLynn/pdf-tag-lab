@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF Tag Lab Pilot</title>
+<style>
+:root{color-scheme:light dark}body{font:1rem/1.6 system-ui;margin:0 auto;max-width:53rem;padding:1.2rem}header{border-bottom:2px solid currentColor;margin-bottom:1.2rem}h1,h2{line-height:1.2}
+label{font-weight:650}input,select,button{font:inherit;min-height:2.5rem;max-width:100%}button,select{padding:.28rem .6rem}button{cursor:pointer}button:disabled{cursor:default}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #9b51e0;outline-offset:3px}
+fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend{font-weight:700}li{padding:.65rem .55rem;border-block-end:1px solid #777}li p{margin:0 0 .3rem;overflow-wrap:anywhere}.muted{font-size:.9rem}.row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.status{border-inline-start:.3rem solid #9465bc;padding-inline-start:.65rem;min-height:1.6rem}.big #blocks{font-size:1.28rem}#title{box-sizing:border-box;width:100%}#blocks button{min-width:4.5rem}
+</style>
+<header><h1>PDF Tag Lab Pilot</h1><p>Review the order someone will hear, then export a separate tagged PDF. Everything runs on this computer.</p></header>
+<main>
+<fieldset id="load"><legend>1. Open</legend>
+<p><button type="button" id="sample">Try the sample</button> No model needed.</p>
+<p><label for="pdf">Or choose a PDF</label><br><input type="file" id="pdf" accept=".pdf,application/pdf"></p>
+<p id="limit" class="muted">Up to 8 pages and 5 MB. Tag export is for simple English text-only files, not scans, already tagged files, tables, figures, or forms.</p>
+<div class="row"><label for="layout">Page layout</label><select id="layout"><option value="single">One column</option><option value="two">Two columns</option></select><button type="button" id="inspect">Review selected PDF</button></div>
+</fieldset>
+<fieldset><legend>Find text in scans</legend>
+<p>This separate tool adds searchable text to supported image-only or mixed pages. It does not create accessibility tags or overwrite your PDF. Requires local Poppler and Tesseract.</p>
+<div class="row"><button type="button" id="ocr-sample">Try the mixed OCR sample</button><button type="button" id="ocr-copy">Make selected PDF searchable</button></div>
+</fieldset>
+<p id="status" class="status" role="status" aria-live="polite">Open the sample or select a supported PDF.</p>
+<section id="work" hidden>
+<h2>2. Review order and tags</h2>
+<p>The list below is the proposed reading order, not the order the PDF was drawn. Compare it with the source PDF.</p>
+<details><summary>Optional: suggest heading and paragraph tags with local Ollama</summary>
+<p class="muted">Start Ollama on this computer and use an already downloaded model. AI suggests tags only; the layout determines initial order. Review every suggested tag before exporting.</p>
+<div class="row"><label for="model">Installed model</label><input id="model" value="llama3.2:3b" size="19"><button id="ai" type="button">Suggest tags</button></div>
+</details>
+<p><button type="button" id="size" aria-pressed="false">Larger reading text</button></p>
+<ol id="blocks" aria-label="Proposed reading order"></ol>
+<h2>3. Save a tagged copy</h2>
+<p><label for="title">Document title</label><br><input id="title" maxlength="150"></p>
+<p><label><input id="confirmed" type="checkbox"> I reviewed the reading order and tags.</label></p>
+<button id="export" type="button" disabled>Download tagged PDF</button>
+<p class="muted">The original does not change. Check the copy in Acrobat and with a screen reader. This pilot does not certify accessibility.</p>
+</section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let rows=[],busy=false,revision=null;
+const roles={H1:'Heading 1',H2:'Heading 2',H3:'Heading 3',P:'Paragraph',Review:'Needs review'};
+function say(message){$('status').textContent=message}
+function setBusy(on){
+  busy=on;
+  for(let el of document.querySelectorAll('button, input, select')) el.disabled=on || el.dataset.boundary==='yes';
+  update();
+}
+function update(){
+  $('export').disabled=busy || !$('confirmed').checked || !rows.length || rows.some(r=>r.role==='Review');
+}
+function resetReview(){$('confirmed').checked=false;update()}
+function render(focusId,action){
+  $('blocks').replaceChildren();
+  rows.forEach((r,i)=>{
+    const li=document.createElement('li'), p=document.createElement('p'), tools=document.createElement('div');
+    p.textContent='Page '+r.page+' · '+r.text;li.append(p);
+    if(r.ai){const hint=document.createElement('p');hint.className='muted';hint.textContent='Model suggests: '+roles[r.ai]+(r.ai!==r.role?' (different from selected tag)':'');li.append(hint)}
+    tools.className='row';
+    const label=document.createElement('label'), select=document.createElement('select');
+    select.id='role-'+r.id;label.htmlFor=select.id;label.textContent='Tag for block '+(i+1);
+    for(const [value,title] of Object.entries(roles))select.add(new Option(title,value));
+    select.value=r.role;
+    select.addEventListener('change',()=>{r.role=select.value;resetReview()});
+    tools.append(label,select);
+    for(const [step,title] of [[-1,'Move up'],[1,'Move down']]){
+      const b=document.createElement('button');b.type='button';b.textContent=title;b.id='move-'+r.id+'-'+step;
+      b.setAttribute('aria-label',title+' block '+(i+1));
+      if(rows[i+step]?.page!==r.page){b.disabled=true;b.dataset.boundary='yes'}
+      b.addEventListener('click',()=>{
+        [rows[i],rows[i+step]]=[rows[i+step],rows[i]];resetReview();render(r.id,step);
+        say('Moved block to position '+(i+step+1)+'.');
+      });
+      tools.append(b);
+    }
+    li.append(tools);$('blocks').append(li);
+  });
+  const moved=$('move-'+focusId+'-'+action);
+  if(moved && !moved.disabled)moved.focus();else $('role-'+focusId)?.focus();
+}
+async function post(action,body){
+  const response=await fetch(location.pathname+'/'+action,{method:'POST',body});
+  if(!response.ok) throw Error((await response.json()).error);
+  return response;
+}
+async function run(task){
+  if(busy)return;setBusy(true);
+  try{await task()}catch(e){say(e.message)}finally{setBusy(false)}
+}
+async function openFile(action,body){
+  $('work').hidden=true;rows=[];resetReview();say('Reading the PDF on this computer…');
+  const result=await (await post(action,body)).json();
+  rows=result.rows;revision=result.revision;$('title').value=result.title;$('work').hidden=false;render();
+  say('Ready to review '+rows.length+' text blocks.');
+}
+$('sample').onclick=()=>run(()=>openFile('sample',''));
+$('inspect').onclick=()=>{
+  const file=$('pdf').files[0];if(!file){say('Choose a PDF first.');return}
+  if(file.size>5*1024*1024){say('Choose a PDF under 5 MB.');return}
+  run(()=>openFile($('layout').value,file));
+};
+async function makeSearchable(action,file){
+  say('Recognizing text on this computer…');
+  const response=await post(action,file);
+  const pages=response.headers.get('X-PDF-Tag-Lab-OCR');
+  const mixed=response.headers.get('X-PDF-Tag-Lab-Mixed');
+  const url=URL.createObjectURL(await response.blob());
+  const a=document.createElement('a');a.href=url;a.download='Searchable-OCR-copy.pdf';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+  say('Searchable copy downloaded. OCR added on pages '+pages+(mixed?' (mixed pages: '+mixed+')':'')+'. No accessibility tags were added.');
+}
+$('ocr-sample').onclick=()=>run(()=>makeSearchable('ocr-sample',''));
+$('ocr-copy').onclick=()=>{
+  const file=$('pdf').files[0];if(!file){say('Choose a PDF first.');return}
+  if(file.size>5*1024*1024){say('Choose a PDF under 5 MB.');return}
+  run(()=>makeSearchable('ocr-copy',file));
+};
+$('size').onclick=()=>{
+  const on=document.body.classList.toggle('big');$('size').setAttribute('aria-pressed',String(on));
+};
+$('confirmed').onchange=update;
+$('ai').onclick=()=>run(async()=>{
+  say('Asking the local model. The first run may take a minute.');
+  const result=await(await post('ai',JSON.stringify({model:$('model').value.trim(),revision}))).json();
+  const byId=new Map(result.roles.map(r=>[r.id,r.role]));
+  for(const r of rows) r.ai=byId.get(r.id);
+  resetReview();render();say('Model suggestions are displayed separately. Your selected tags did not change.');
+});
+$('export').onclick=()=>run(async()=>{
+  const items=rows.map(({id,role})=>({id,role}));
+  const response=await post('export',JSON.stringify({items,title:$('title').value,revision}));
+  const url=URL.createObjectURL(await response.blob());
+  const a=document.createElement('a');a.href=url;a.download='Tagged-review-copy.pdf';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+  say('Tagged PDF downloaded. Open the copy in Acrobat for review.');
+});
+</script>
+</html>
