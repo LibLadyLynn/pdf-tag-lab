@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, BooleanObject, ContentStream, NameObject, NumberObject, TextStringObject
+from pypdf.generic import ArrayObject, BooleanObject, ContentStream, DecodedStreamObject, NameObject, NumberObject, TextStringObject
 from taglab import obj, name, ollama
 from remediation import searchable_bytes, ocr_selection
 from research import report_html, MAX_PAGES
@@ -159,7 +159,11 @@ def export(data,layout,items,title):
             if j in by_end:
                 ops.append(([],b'EMC'))
         content.operations=ops
-        page.replace_contents(content)
+        # Files may share a /Contents stream across pages. Do not overwrite
+        # that indirect object: each page needs its own independent MCIDs.
+        independent=DecodedStreamObject()
+        independent.set_data(content.get_data())
+        page[name('Contents')]=add(independent)
         page[name('StructParents')]=NumberObject(pi)
         page[name('Tabs')]=name('S')
         pairs.extend((NumberObject(pi),slots))

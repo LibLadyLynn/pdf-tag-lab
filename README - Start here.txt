@@ -36,3 +36,5 @@ are rejected by this OCR path. Unsupported pages are left untouched and
 listed in the report. Use the separate read-only audit, or the tagged
 export for uncomplicated selectable text. For actual documents, inspect
 the OCR and the PDF with a screen reader before relying on it.
+
+This revision isolates shared page content streams before adding OCR or tags.

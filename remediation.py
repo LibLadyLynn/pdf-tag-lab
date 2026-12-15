@@ -9,7 +9,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, TextStringObject
 
 
 def ocr_page(source, page, language="eng"):
@@ -175,6 +175,18 @@ def _run(cmd, data, timeout):
     return subprocess.run(cmd, input=data, capture_output=True, check=True, timeout=timeout).stdout
 
 
+def _poppler_text_pages(pdf, maximum_bytes=16*1024*1024):
+    # Poppler extracts fonts natively. Avoid rebuilding Tesseract's very large
+    # GlyphLessFont Unicode table in Python on every page of a dense scan.
+    text = _run(["pdftotext", "-raw", "-enc", "UTF-8", "-", "-"], pdf, 120)
+    if len(text) > maximum_bytes:
+        raise ValueError("OCR text exceeds the validation limit. Try a smaller document.")
+    parts = text.decode("utf-8").split("\f")
+    if parts and not parts[-1].strip():
+        parts.pop()
+    return [" ".join(page.split()) for page in parts]
+
+
 def _mask_live_words(ppm, native, page_width, page_height):
     """Blank only selectable word rectangles in a disposable OCR raster."""
     header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255[\n ]", ppm)
@@ -216,6 +228,15 @@ def _isolate_merge_resources(page):
         elif isinstance(target, ArrayObject):
             current[NameObject(name)] = ArrayObject(list(target))
     page[NameObject("/Resources")] = current
+
+
+def _isolate_merge_contents(writer, page):
+    """pypdf replaces existing indirect streams; never merge into a shared ref."""
+    original = page.get_contents()
+    if original is not None:
+        copy = DecodedStreamObject()
+        copy.set_data(original.get_data())
+        page[NameObject("/Contents")] = writer._add_object(copy)
 
 
 def ocr_selection(count, ranges):
@@ -262,6 +283,7 @@ def searchable_bytes(source_raw, language="eng", pages=None, *, progress=None):
         raise ValueError(f"Select up to {MAX_OCR_RUN_PAGES} valid page numbers per run.")
     writer = PdfWriter(clone_from=reader)
     added, mixed, skipped = [], [], {}
+    expected_ocr = {}
     for idx, n in enumerate(selected):
         if progress is not None:
             progress(idx, len(selected), n, len(added))
@@ -311,12 +333,14 @@ def searchable_bytes(source_raw, language="eng", pages=None, *, progress=None):
             img = _mask_live_words(img, words, rect[2], rect[3])
         overlay_raw = _run(["tesseract","stdin","stdout","-l",language,"--dpi","240",
                             "-c","textonly_pdf=1","pdf"], img, 120)
-        overlay = PdfReader(io.BytesIO(overlay_raw),strict=True).pages[0]
-        if not (overlay.extract_text() or "").strip():
+        overlay_text = _poppler_text_pages(overlay_raw)
+        recognized_text = overlay_text[0] if len(overlay_text) == 1 else ""
+        if not recognized_text:
             skipped[n] = "no legible text recognized"
             continue
+        overlay = PdfReader(io.BytesIO(overlay_raw),strict=True).pages[0]
         if native_text:
-            recognized = (overlay.extract_text() or "").casefold()
+            recognized = recognized_text.casefold()
             old = " ".join(native_text.casefold().split())
             if old and old in " ".join(recognized.split()):
                 skipped[n] = "possible duplicate text; review manually"
@@ -337,8 +361,10 @@ def searchable_bytes(source_raw, language="eng", pages=None, *, progress=None):
             raise ValueError("OCR page does not match original dimensions. No output saved.")
         target = writer.pages[n-1]
         _isolate_merge_resources(target)
+        _isolate_merge_contents(writer, target)
         target.merge_transformed_page(overlay,(tw/ow,0,0,th/oh,0,0),over=True)
         added.append(n)
+        expected_ocr[n] = recognized_text
         if native_text:
             mixed.append(n)
     if progress is not None:
@@ -349,16 +375,20 @@ def searchable_bytes(source_raw, language="eng", pages=None, *, progress=None):
         return None, report
     buf=io.BytesIO()
     writer.write(buf)
-    result=PdfReader(io.BytesIO(buf.getvalue()),strict=True)
-    if len(result.pages) != count or not all((result.pages[n-1].extract_text() or "").strip() for n in added):
+    data = buf.getvalue()
+    result=PdfReader(io.BytesIO(data),strict=True)
+    if len(result.pages) != count:
+        raise ValueError("Output page count changed. No output saved.")
+    verified = _poppler_text_pages(data)
+    if len(verified) != count or any(verified[n-1].count(expected_ocr[n]) != 1 for n in added):
         raise ValueError("Could not verify the new searchable text. No output saved.")
     for n in mixed:
         orig = (reader.pages[n-1].extract_text() or "").strip()
         before = " ".join(orig.split())
-        after = " ".join((result.pages[n-1].extract_text() or "").split())
+        after = verified[n-1]
         if not before or after.count(before) != 1 or after == before:
             raise ValueError("Mixed-page text could not be verified. No output saved.")
-    return buf.getvalue(), report
+    return data, report
 
 
 def searchable_copy(source, output, language="eng", pages=None):

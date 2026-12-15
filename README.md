@@ -1,14 +1,12 @@
 # PDF Tag Lab
 
-> **Batch OCR caution:** A regression test found that PDFs with shared page-content streams can acquire duplicate or unintended searchable text in the exported copy. Do not use this OCR build on real or production PDFs. The original is not overwritten. The read-only Research Audit is unaffected.
-
 An experimental offline tool for auditing long PDFs, reviewing reading order and tags, and adding searchable text to supported scans.
 
 ## Download the Windows pilot
 
-- [Batch OCR and long-document Windows pilot](PDF-Tag-Lab-Batch-OCR-Windows.zip): extract the entire ZIP, then double-click `Open PDF Tag Lab.cmd`.
-- [Complete source, synthetic fixtures, and tests](PDF-Tag-Lab-Batch-OCR-Source.zip): extract this archive for the full source tree rather than running from the partial file listing here.
-- [Previous long-document preview](PDF-Tag-Lab-Long-Document-Windows.zip), retained for comparison.
+- [Batch OCR and long-document Windows pilot](PDF-Tag-Lab-Safe-Batch-OCR-Windows.zip): extract the entire ZIP, then double-click `Open PDF Tag Lab.cmd`.
+- [Complete source, synthetic fixtures, and tests](PDF-Tag-Lab-Safe-Batch-OCR-Source.zip): extract this archive for the full source tree rather than running from the partial file listing here.
+Use the corrected download above, not the earlier ZIPs. It fixes duplicate tags and OCR text in PDFs that reuse page content. Test on synthetic files before using it for production.
 
 First, try the included synthetic sample. Use **Download research audit** for a page-by-page checklist without modifying a PDF. Choose **Review selected PDF** for simple, untagged text PDFs only. Review each page’s order and tags; save progress if you need to stop.
 
