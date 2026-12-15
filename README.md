@@ -1,5 +1,7 @@
 # PDF Tag Lab
 
+> **Batch OCR caution:** A regression test found that PDFs with shared page-content streams can acquire duplicate or unintended searchable text in the exported copy. Do not use this OCR build on real or production PDFs. The original is not overwritten. The read-only Research Audit is unaffected.
+
 An experimental offline tool for auditing long PDFs, reviewing reading order and tags, and adding searchable text to supported scans.
 
 ## Download the Windows pilot
