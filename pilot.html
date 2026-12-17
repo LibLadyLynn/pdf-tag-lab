@@ -13,8 +13,8 @@ fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend
 <fieldset id="load"><legend>1. Open</legend>
 <p><button type="button" id="sample">Try the sample</button> No model needed.</p>
 <p><label for="pdf">Or choose a PDF</label><br><input type="file" id="pdf" accept=".pdf,application/pdf"></p>
-<p id="limit" class="muted">Up to 1,000 pages and 80 MB for audit and text review. Tag export is for simple English text-only files, not scans, already tagged files, tables, figures, or forms.</p>
-<div class="row"><label for="layout">Page layout</label><select id="layout"><option value="single">One column</option><option value="two">Two columns</option></select><button type="button" id="inspect">Review selected PDF</button></div>
+<p id="limit" class="muted">Up to 1,000 pages and 80 MB for audit and text review. Tag export supports simple English text, reviewed single-line equations, and clearly ruled tables (including certain grouped headers and first-column row spans). A standalone captioned raster figure can also be reviewed. Not scans, existing tags, arbitrary or multipage tables, vector figures, or forms.</p>
+<div class="row"><label for="layout">Page layout</label><select id="layout"><option value="auto">Detect per page</option><option value="single">One column</option><option value="two">Two columns</option></select><button type="button" id="inspect">Review selected PDF</button></div>
 </fieldset>
 <fieldset><legend>Audit a research PDF</legend>
 <p>Get a page-by-page checklist for scans, figures, charts, tables, links and possible columns. This is read-only and does not use Ollama.</p>
@@ -39,6 +39,7 @@ fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend
 <p><button type="button" id="size" aria-pressed="false">Larger reading text</button></p>
 <div class="row"><button type="button" id="prev">Previous page</button><label for="page">Page</label><input id="page" type="number" min="1" step="1" value="1"><button type="button" id="jump">Go to page</button><button type="button" id="next">Next page</button></div>
 <p id="progress"></p>
+<p id="layout-warning" role="status"></p>
 <ol id="blocks" aria-label="Proposed reading order"></ol>
 <h2>3. Save a tagged copy</h2>
 <p><label for="title">Document title</label><br><input id="title" maxlength="150"></p>
@@ -53,19 +54,22 @@ fieldset{margin:1rem 0;padding:0 1rem .8rem;border:1px solid currentColor}legend
 'use strict';
 const $=id=>document.getElementById(id);
 let rows=[],busy=false,revision=null,fingerprint=null,layout=null,currentPage=1,totalPages=0,approved=new Set();
-const roles={H1:'Heading 1',H2:'Heading 2',H3:'Heading 3',P:'Paragraph',Review:'Needs review'};
+const roles={H1:'Heading 1',H2:'Heading 2',H3:'Heading 3',P:'Paragraph',Artifact:'Decorative page number',Formula:'Formula',TH:'Column header',TD:'Data cell',Caption:'Table caption',Figure:'Raster figure',Review:'Needs review'};
 function say(message){$('status').textContent=message}
 function setBusy(on){
   busy=on;
   for(let el of document.querySelectorAll('button, input, select')) el.disabled=on || el.dataset.boundary==='yes';
   update();
 }
+function tableReady(r){return !r.table_cell || ((r.table_row_span??1)>1?r.role==='TH':r.table_cell[0]>=r.table_header_depth?(r.role==='TD'||(r.table_cell[1]===0&&r.role==='TH')):r.role==='TH')}
+function figureReady(r){return !r.figure_candidate || (r.role==='Figure'&&r.alt_confirmed===true&&r.alt&&(r.alt.match(/[\p{L}]+/gu)||[]).length>=3&&![r.text,r.caption_text].some(t=>r.alt.trim().toLowerCase()===t.trim().toLowerCase()))}
+function formulaReady(r){return !r.formula_candidate || (r.role==='Formula' && r.alt_confirmed===true && r.alt && r.alt.trim().toLowerCase()!==r.text.trim().toLowerCase() && (r.alt.match(/[A-Za-z]+/g)||[]).length>=3 && /\b(equals?|equal to|is)\b/i.test(r.alt))}
 function update(){
   $('prev').disabled=busy || currentPage<=1;
   $('next').disabled=busy || currentPage>=totalPages;
   $('progress').textContent='Page '+currentPage+' of '+totalPages+' · '+approved.size+' reviewed';
-  $('export').disabled=busy || !rows.length || approved.size!==totalPages;
-  $('confirmed').disabled=busy || rows.some(r=>r.page===currentPage && r.role==='Review');
+  $('export').disabled=busy || !rows.length || approved.size!==totalPages || rows.some(r=>r.blocked_semantics || !formulaReady(r) || !tableReady(r) || !figureReady(r));
+  $('confirmed').disabled=busy || rows.some(r=>r.page===currentPage && (r.role==='Review'||r.blocked_semantics||!formulaReady(r)||!tableReady(r)||!figureReady(r)));
 }
 function resetReview(){approved.delete(currentPage);$('confirmed').checked=false;update()}
 function go(page){
@@ -84,17 +88,26 @@ function download(blob,name){
 }
 function render(focusId,action){
   $('blocks').replaceChildren();
+  const current=rows.filter(r=>r.page===currentPage);
+  const warning=current.find(r=>r.page_note)?.page_note||'';
+  const blocked=current.some(r=>r.blocked_semantics)?' This page needs semantic review before export.':'';
+  $('layout-warning').textContent=(warning+blocked).trim();
   rows.forEach((r,i)=>{
     if(r.page!==currentPage)return;
     const li=document.createElement('li'), p=document.createElement('p'), tools=document.createElement('div');
     p.textContent='Page '+r.page+' · '+r.text;li.append(p);
+    if(r.region||r.layout_note||r.suggested_role){
+      const hint=document.createElement('p');hint.className='muted';
+      hint.textContent=[r.region,r.layout_note,r.suggested_role?'Suggestion: choose Decorative page number only if you confirm it.':null].filter(Boolean).join(' · ');
+      li.append(hint);
+    }
     if(r.ai){const hint=document.createElement('p');hint.className='muted';hint.textContent='Model suggests: '+roles[r.ai]+(r.ai!==r.role?' (different from selected tag)':'');li.append(hint)}
     tools.className='row';
     const label=document.createElement('label'), select=document.createElement('select');
     select.id='role-'+r.id;label.htmlFor=select.id;label.textContent='Tag for block '+(i+1);
-    for(const [value,title] of Object.entries(roles))select.add(new Option(title,value));
+    for(const [value,title] of Object.entries(roles))if((r.table_cell?(value==='Review'||tableReady({...r,role:value})):!['TD','TH'].includes(value))&&(value!=='Caption'||r.caption_candidate)&&(value!=='Artifact'||r.suggested_role==='Artifact')&&(value!=='Formula'||r.formula_candidate)&&(r.figure_candidate?['Figure','Review'].includes(value):value!=='Figure'))select.add(new Option(value==='TH'&&r.table_cell?.[0]>=r.table_header_depth?'Row header':title,value));
     select.value=r.role;
-    select.addEventListener('change',()=>{r.role=select.value;resetReview()});
+    select.addEventListener('change',()=>{r.role=select.value;resetReview();render(r.id)});
     tools.append(label,select);
     for(const [step,title] of [[-1,'Move up'],[1,'Move down']]){
       const b=document.createElement('button');b.type='button';b.textContent=title;b.id='move-'+r.id+'-'+step;
@@ -106,7 +119,20 @@ function render(focusId,action){
       });
       tools.append(b);
     }
-    li.append(tools);$('blocks').append(li);
+    li.append(tools);
+    if(r.role==='Formula'||r.role==='Figure'){
+      const label=document.createElement('label'), alt=document.createElement('input');
+      const figure=r.role==='Figure';
+      label.textContent=figure?'Figure description':'Spoken formula description';alt.id='formula-'+r.id;label.htmlFor=alt.id;
+      alt.maxLength=figure?1000:500;alt.value=r.alt||'';alt.placeholder=figure?'Describe the image and relevant values verified in the original PDF':'Example: Time equals distance divided by speed';
+      const check=document.createElement('input'), confirm=document.createElement('label');
+      check.type='checkbox';check.id='formula-confirm-'+r.id;check.checked=r.alt_confirmed===true;
+      confirm.textContent=figure?'I checked this description against the original image':'I checked this description against the printed formula';confirm.htmlFor=check.id;
+      alt.oninput=()=>{r.alt=alt.value;r.alt_confirmed=false;check.checked=false;resetReview()};
+      check.onchange=()=>{r.alt_confirmed=check.checked;resetReview()};
+      const group=document.createElement('div');group.className='row';group.append(label,alt,check,confirm);li.append(group);
+    }
+    $('blocks').append(li);
   });
   const moved=$('move-'+focusId+'-'+action);
   if(moved && !moved.disabled)moved.focus();else $('role-'+focusId)?.focus();
@@ -213,7 +239,7 @@ $('confirmed').onchange=()=>{
   update();
 };
 $('checkpoint').onclick=()=>{
-  const plan={version:1,fingerprint,layout,title:$('title').value,page:currentPage,approved:[...approved],items:rows.map(({id,role})=>({id,role}))};
+  const plan={version:1,fingerprint,layout,title:$('title').value,page:currentPage,approved:[...approved],items:rows.map(({id,role,alt,alt_confirmed})=>({id,role,alt,alt_confirmed}))};
   download(new Blob([JSON.stringify(plan)],{type:'application/json'}),'PDF-Tag-Lab-Review.json');
   say('Review progress saved to a local file.');
 };
@@ -225,13 +251,13 @@ $('restore').onchange=()=>run(async()=>{
      !Array.isArray(p.approved) || !p.approved.every(n=>Number.isInteger(n)&&n>=1&&n<=totalPages))throw Error('Use a review saved for this exact PDF and layout.');
   const byId=new Map(rows.map(r=>[r.id,r])), used=new Set();
   let prev=0;
-  const restored=p.items.map(({id,role})=>{
+  const restored=p.items.map(({id,role,alt,alt_confirmed})=>{
     const row=byId.get(id);
-    if(!row||used.has(id)||row.page<prev||!Object.hasOwn(roles,role))throw Error('The saved review has invalid blocks or order.');
-    used.add(id);prev=row.page;return {...row,role};
+    if(!row||used.has(id)||row.page<prev||!Object.hasOwn(roles,role)||(role==='Artifact'&&row.suggested_role!=='Artifact')||(role==='Formula'&&!row.formula_candidate)||(role==='Figure'&&!row.figure_candidate))throw Error('The saved review has invalid blocks or order.');
+    used.add(id);prev=row.page;return {...row,role,alt:typeof alt==='string'?alt.slice(0,row.figure_candidate?1000:500):undefined,alt_confirmed:alt_confirmed===true};
   });
   rows=restored;approved=new Set(p.approved);
-  for(const r of rows)if(r.role==='Review')approved.delete(r.page);
+  for(const r of rows)if(r.role==='Review'||r.blocked_semantics||!formulaReady(r)||!tableReady(r)||!figureReady(r))approved.delete(r.page);
   if(typeof p.title==='string')$('title').value=p.title.slice(0,150);
   go(p.page);say('Review progress restored.');
 });
@@ -243,7 +269,7 @@ $('ai').onclick=()=>run(async()=>{
   resetReview();render();say('Model suggestions are displayed separately. Your selected tags did not change.');
 });
 $('export').onclick=()=>run(async()=>{
-  const items=rows.map(({id,role})=>({id,role}));
+  const items=rows.map(({id,role,alt,alt_confirmed})=>({id,role,alt,alt_confirmed}));
   const response=await post('export',JSON.stringify({items,title:$('title').value,revision}));
   const url=URL.createObjectURL(await response.blob());
   const a=document.createElement('a');a.href=url;a.download='Tagged-review-copy.pdf';a.click();

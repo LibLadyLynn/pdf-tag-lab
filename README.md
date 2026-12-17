@@ -1,17 +1,20 @@
 # PDF Tag Lab
 
-An experimental offline tool for auditing long PDFs, reviewing reading order and tags, and adding searchable text to supported scans.
+An experimental offline tool for auditing PDFs, reviewing reading order and tags, and adding searchable text to supported scans.
 
-## Download the Windows pilot
+## Try the row-span preview on Windows
 
-- [Batch OCR and long-document Windows pilot](PDF-Tag-Lab-Safe-Batch-OCR-Windows.zip): extract the entire ZIP, then double-click `Open PDF Tag Lab.cmd`.
-- [Complete source, synthetic fixtures, and tests](PDF-Tag-Lab-Safe-Batch-OCR-Source.zip): extract this archive for the full source tree rather than running from the partial file listing here.
-Use the corrected download above, not the earlier ZIPs. It fixes duplicate tags and OCR text in PDFs that reuse page content. Test on synthetic files before using it for production.
+1. Download the [Row Span Preview for Windows](PDF-Tag-Lab-Row-Span-Windows.zip) and extract the whole ZIP.
+2. Double-click `Open PDF Tag Lab.cmd`. To try the export, open `fixtures/autotag/08-rowspan-table.pdf` from the extracted folder, choose **Detect per page** and **Review selected PDF**, then confirm the roles and export a separate copy. See the [table review instructions](GROUPED-TABLE-PREVIEW.md).
 
-First, try the included synthetic sample. Use **Download research audit** for a page-by-page checklist without modifying a PDF. Choose **Review selected PDF** for simple, untagged text PDFs only. Review each page’s order and tags; save progress if you need to stop.
+The [tagged sample](PDF%20Tag%20Lab%20-%20Row%20Span%20Sample.pdf) can be opened directly in desktop Adobe Acrobat. In a manual Windows NVDA check, cell **16** announced **North** and cell **18** announced the **Central** row. That confirms the row-header behavior on this sample, not full screen-reader or PDF/UA compliance.
 
-For scans, install local **Poppler** and **Tesseract** with English language data and make both available on PATH. Choose **Make selected PDF searchable**. Leave the range blank for PDFs of 500 pages or fewer, or select up to 500 pages per run in PDFs of up to 1,000 pages and 80 MB. The downloaded copy keeps all pages. Use the page report to see which pages were recognized and which need review. OCR does not create accessibility tags. Ollama is optional for heading and paragraph suggestions in text review; OCR does not use Ollama.
+## Run from source
+
+Download and extract the [complete source and synthetic test fixtures](PDF-Tag-Lab-Row-Span-Source.zip). With Python 3.10 or later, install `requirements.txt` in a virtual environment, then run `python pilot.py`. Run the test suite with `python -m unittest discover -s tests -v`.
+
+The app can propose reading order and review certain ruled tables, standalone raster figures, and simple formulas. Review each proposed tag and any spoken description before export. The research audit is read-only. To make supported scans searchable, install local Poppler and Tesseract with English language data and put them on PATH. OCR does not create accessibility tags. Ollama is optional for simple text suggestions.
 
 ## Limits
 
-Only use synthetic or approved test documents. This is not an Acrobat plugin or an accessibility certification tool. It does not automatically remediate complex tables, figures, equations, mixed layouts, or existing tags. Windows launcher, Acrobat and screen-reader testing are still pending. Keep real documents, outputs, logs, and review files out of this repository.
+This is a pilot, not an Acrobat plugin or a certification tool. Complex or continued tables, arbitrary layouts, and unsupported elements still need manual review. Use synthetic or approved test documents only. Keep real documents, logs, exported copies, and local review files out of the repository.

@@ -38,3 +38,9 @@ export for uncomplicated selectable text. For actual documents, inspect
 the OCR and the PDF with a screen reader before relying on it.
 
 This revision isolates shared page content streams before adding OCR or tags.
+
+Row-span preview: Download and extract the row-span Windows ZIP linked
+from README.md. To inspect the tagged result without running the pilot,
+open PDF Tag Lab - Row Span Sample.pdf in desktop Acrobat. Windows NVDA
+announced North for 16 and the Central row for 18. See
+GROUPED-TABLE-PREVIEW.md for the limits.
